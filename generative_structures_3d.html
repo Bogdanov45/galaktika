@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Generative Structures — 3D Field Studies</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing:border-box }
+  html,body { margin:0;width:100%;height:100%;overflow:hidden;background:#fff;color:#111;font-family:Arial,Helvetica,sans-serif }
+  #stage { position:fixed;inset:0 }
+  canvas { display:block;width:100%;height:100% }
+  .hud { position:fixed;z-index:2;pointer-events:none;color:#858585;font-size:9px;line-height:1.6;letter-spacing:.15em;text-transform:uppercase }
+  .top {top:22px;left:24px}.top b{display:block;color:#171717;font-size:10px;font-weight:500;letter-spacing:.2em;margin-bottom:5px}
+  .right {top:22px;right:24px;text-align:right}
+  .bottom {bottom:22px;left:24px}
+  #counter {position:fixed;right:24px;bottom:22px;z-index:2;color:#888;font:10px monospace;pointer-events:none}
+  .controls {position:fixed;right:22px;top:50%;transform:translateY(-50%);z-index:4;display:flex;flex-direction:column;gap:7px}
+  button {width:34px;height:34px;border:1px solid #e7e7e7;border-radius:50%;background:rgba(255,255,255,.92);color:#333;cursor:pointer;font-size:13px}
+  button:hover,button.active{border-color:#777;color:#000}
+  .hint {position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:2;color:#aaa;font-size:9px;letter-spacing:.13em;white-space:nowrap;pointer-events:none}
+  .loading {position:fixed;inset:0;display:grid;place-items:center;background:white;z-index:10;color:#888;font-size:10px;letter-spacing:.18em;text-transform:uppercase;transition:opacity .5s}
+  .loading.hide{opacity:0;pointer-events:none}
+  @media(max-width:600px){.top{top:14px;left:14px}.right{top:14px;right:14px}.bottom{left:14px;bottom:14px}#counter{right:14px;bottom:14px}.controls{right:10px}.hint{display:none}}
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div class="loading" id="loading">Building 3D field…</div>
+<div class="hud top"><b>FIELD STUDIES / 002</b>GENERATIVE SYSTEMS<br>VOLUMETRIC GEOMETRY LAB</div>
+<div class="hud right" id="sceneName">01 — HELICAL SINGULARITY<br>3D PARAMETRIC SURFACE</div>
+<div class="hud bottom" id="formula">r = f(θ, φ, t) · exp(−λr)</div>
+<div id="counter">00:00 / 00:20</div>
+<div class="controls">
+  <button id="pause" title="Пауза">Ⅱ</button>
+  <button id="restart" title="Сначала">↺</button>
+  <button id="next" title="Следующая сцена">→</button>
+  <button id="camera" title="Автовращение камеры" class="active">◎</button>
+</div>
+<div class="hint">DRAG TO ORBIT · SCROLL TO ZOOM</div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+const mount=document.querySelector('#stage');
+const loading=document.querySelector('#loading');
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:false});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth,innerHeight);
+renderer.setClearColor(0xffffff,1);
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.15;
+mount.appendChild(renderer.domElement);
+
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0xffffff);
+const camera=new THREE.PerspectiveCamera(36,innerWidth/innerHeight,.1,100);
+camera.position.set(0,0,10.5);
+const ambient=new THREE.AmbientLight(0xffffff,1.7);scene.add(ambient);
+const key=new THREE.DirectionalLight(0xffffff,2.1);key.position.set(4,6,8);scene.add(key);
+const fill=new THREE.DirectionalLight(0xffffff,.8);fill.position.set(-5,-3,-4);scene.add(fill);
+
+const root=new THREE.Group();scene.add(root);
+const ink=new THREE.LineBasicMaterial({color:0x101010,transparent:true,opacity:.72});
+const fineInk=new THREE.LineBasicMaterial({color:0x292929,transparent:true,opacity:.36});
+const surfaceMat=new THREE.MeshStandardMaterial({color:0xe9e9e9,roughness:.92,metalness:0,transparent:true,opacity:.13,side:THREE.DoubleSide,depthWrite:false});
+const clock=new THREE.Clock();
+const TAU=Math.PI*2;
+let elapsed=0,paused=false,autoRotate=true,drag=false,lastX=0,lastY=0;
+let yaw=0,pitch=0,targetYaw=0,targetPitch=0,zoom=10.5;
+let current=0,activeGroup=null,sceneObjects=[];
+const duration=4, total=20;
+const labels=[
+ ['01 — HELICAL SINGULARITY','r = f(θ, φ, t) · exp(−λr)'],
+ ['02 — RADIAL BLOOM','ρ = sin(nθ + φ) · cos(kφ)'],
+ ['03 — ELASTIC MEMBRANE','S(u,v) = [x(u,v), y(u,v), z(u,v)]'],
+ ['04 — STRATIFIED SHELL','ρ(z,θ) = ρ₀ + a sin(nθ + kz)'],
+ ['05 — MORPHOGENIC FIELD','∂F/∂t = D∇²F + R(F)']
+];
+
+function makeGrid(rows,cols,fn,material=ink){
+  const count=rows*cols*3;
+  const positions=new Float32Array(count);
+  const geometry=new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.BufferAttribute(positions,3).setUsage(THREE.DynamicDrawUsage));
+  const indices=[];
+  for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+    const i=r*cols+c;
+    if(c<cols-1)indices.push(i,i+1);
+    if(r<rows-1)indices.push(i,i+cols);
+  }
+  // Convert grid edges to a non-indexed line-segment position buffer.
+  const edgePositions=new Float32Array(indices.length*3);
+  geometry.setAttribute('position',new THREE.BufferAttribute(edgePositions,3).setUsage(THREE.DynamicDrawUsage));
+  const obj=new THREE.LineSegments(geometry,material);
+  obj.frustumCulled=false;
+  obj.userData={rows,cols,fn,indices};
+  updateGrid(obj,0);
+  return obj;
+}
+function updateGrid(obj,t){
+  const {rows,cols,fn,indices}=obj.userData;
+  const source=new Float32Array(rows*cols*3);
+  for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+    const p=fn(r/(rows-1),c/(cols-1),t);
+    const i=(r*cols+c)*3;source[i]=p[0];source[i+1]=p[1];source[i+2]=p[2];
+  }
+  const out=obj.geometry.attributes.position.array;
+  for(let k=0;k<indices.length;k++){
+    const src=indices[k]*3,dst=k*3;
+    out[dst]=source[src];out[dst+1]=source[src+1];out[dst+2]=source[src+2];
+  }
+  obj.geometry.attributes.position.needsUpdate=true;
+  obj.geometry.computeBoundingSphere();
+}
+function addSurface(group,geometry){
+  const mesh=new THREE.Mesh(geometry,surfaceMat);
+  group.add(mesh);
+  const wire=new THREE.LineSegments(new THREE.WireframeGeometry(geometry),fineInk);
+  group.add(wire);
+  return {mesh,wire};
+}
+function addGrid(group,rows,cols,fn,mat=ink){
+  const obj=makeGrid(rows,cols,fn,mat);group.add(obj);sceneObjects.push(obj);return obj;
+}
+function disposeGroup(){
+  if(activeGroup){
+    root.remove(activeGroup);
+    activeGroup.traverse(o=>{if(o.geometry)o.geometry.dispose()});
+  }
+  activeGroup=new THREE.Group();root.add(activeGroup);sceneObjects=[];
+}
+function vortexPoint(v,u,t){
+  const phi=v*TAU*3.2;
+  const theta=u*TAU;
+  const r=.28+v*2.15;
+  const twist=theta+phi*.42+t*.22;
+  const pinch=.22+.78*Math.sin(v*Math.PI*.85);
+  return [Math.cos(twist)*r*pinch,Math.sin(twist)*r*.58*pinch,Math.sin(phi+t*.5)*.44+Math.cos(theta*3+phi)*.12];
+}
+function buildVortex(){
+  disposeGroup();
+  addGrid(activeGroup,94,180,(v,u,t)=>vortexPoint(v,u,t));
+  addGrid(activeGroup,30,160,(v,u,t)=>{
+    const a=u*TAU, q=v, r=.25+q*2.18;
+    const ang=a+q*TAU*3.2*.42+t*.22;
+    return [Math.cos(ang)*r,Math.sin(ang)*r*.58,Math.sin(q*TAU*3.2+t*.5)*.44];
+  },fineInk);
+  // A subtle inner core makes the center read as a real volume.
+  const core=new THREE.Mesh(new THREE.SphereGeometry(.12,24,16),new THREE.MeshBasicMaterial({color:0x111111}));
+  activeGroup.add(core);
+}
+function flowerPoint(v,u,t){
+  const theta=u*TAU, phi=v*Math.PI;
+  const petals=9;
+  const rose=.42+1.18*Math.pow(Math.abs(Math.cos(petals*theta*.5+t*.035)),1.5);
+  const r=rose*Math.sin(phi);
+  const ripple=.08*Math.sin(theta*18+phi*7+t*.7);
+  return [r*Math.cos(theta),r*Math.sin(theta),.78*Math.cos(phi)+ripple];
+}
+function buildFlower(){
+  disposeGroup();
+  addGrid(activeGroup,100,240,(v,u,t)=>flowerPoint(v,u,t));
+  addGrid(activeGroup,28,240,(v,u,t)=>{
+    const a=u*TAU,phi=.025+v*(Math.PI-.05);
+    const r=(.42+1.18*Math.pow(Math.abs(Math.cos(4.5*a+t*.035)),1.5))*Math.sin(phi);
+    return [r*Math.cos(a),r*Math.sin(a),.78*Math.cos(phi)+.08*Math.sin(a*18+phi*7+t*.7)];
+  },fineInk);
+}
+function membranePoint(v,u,t){
+  const x=(u*2-1)*2.55,y=(v*2-1)*1.75;
+  const edge=Math.pow(Math.max(0,1-(u*2-1)**2),.55);
+  const z=edge*(.43*Math.sin(x*2.1+t*.75+v*2)+.24*Math.cos(y*2.8-t*.55)+.12*Math.sin((x+y)*4+t));
+  return [x,y,z];
+}
+function buildMembrane(){
+  disposeGroup();
+  addGrid(activeGroup,100,180,(v,u,t)=>membranePoint(v,u,t));
+  // Second offset membrane gives a layered, folded-sheet appearance.
+  addGrid(activeGroup,72,160,(v,u,t)=>{
+    const p=membranePoint(v,u,t+1.1);return [p[0]*.91,p[1]*.91,p[2]-.25];
+  },fineInk);
+}
+function shellPoint(v,u,t){
+  const z=(v-.5)*3.25,theta=u*TAU;
+  const layer=.27+.73*Math.pow(Math.abs(z)/1.625,.62);
+  const r=1.13*layer*(1+.14*Math.sin(theta*7+t*.65+v*8)+.065*Math.cos(theta*13-v*5));
+  const twist=theta+.18*Math.sin(v*TAU+t*.2);
+  return [Math.cos(twist)*r,Math.sin(twist)*r*.68,z+.08*Math.sin(theta*4+t+v*5)];
+}
+function buildShell(){
+  disposeGroup();
+  addGrid(activeGroup,76,220,(v,u,t)=>shellPoint(v,u,t));
+  addGrid(activeGroup,30,180,(v,u,t)=>{
+    const p=shellPoint(v,u,t);return [p[0]*.72,p[1]*.72,p[2]];
+  },fineInk);
+}
+function buildField(){
+  disposeGroup();
+  // Interlaced spherical harmonics: multiple shells share one center.
+  for(let layer=0;layer<5;layer++){
+    const offset=layer*.13;
+    addGrid(activeGroup,62,170,(v,u,t)=>{
+      const theta=u*TAU,phi=.035+v*(Math.PI-.07);
+      const h=Math.sin(6*theta+3*phi+t*.6)*Math.sin(4*phi-theta*2+t*.25);
+      const r=1.12+offset+.35*h;
+      return [r*Math.sin(phi)*Math.cos(theta),r*Math.sin(phi)*Math.sin(theta),r*Math.cos(phi)];
+    },layer%2?fineInk:ink);
+  }
+}
+function buildScene(index){
+  current=index;
+  [buildVortex,buildFlower,buildMembrane,buildShell,buildField][index]();
+  document.querySelector('#sceneName').innerHTML=labels[index][0]+'<br>VOLUMETRIC PARAMETRIC SURFACE';
+  document.querySelector('#formula').textContent=labels[index][1];
+}
+function updateObjects(t){
+  for(const obj of sceneObjects)updateGrid(obj,t);
+}
+function smooth(x){x=Math.max(0,Math.min(1,x));return x*x*(3-2*x)}
+function animate(){
+  requestAnimationFrame(animate);
+  const dt=Math.min(clock.getDelta(),.04);
+  if(!paused)elapsed+=dt;
+  const section=Math.floor(elapsed/duration)%5;
+  if(section!==current)buildScene(section);
+  const local=(elapsed%duration)/duration;
+  const fade=local<.15?smooth(local/.15):(local>.86?1-smooth((local-.86)/.14):1);
+  updateObjects(elapsed);
+  activeGroup.rotation.y += dt*(autoRotate?.11:0);
+  activeGroup.rotation.x += (targetPitch-activeGroup.rotation.x)*.035;
+  activeGroup.rotation.z += (targetYaw-activeGroup.rotation.z)*.035;
+  activeGroup.scale.setScalar(.92+fade*.08);
+  // Camera orbit is controlled by pointer drag; automatic motion is subtle.
+  if(autoRotate&&!drag)targetYaw=Math.sin(elapsed*.18)*.12;
+  camera.position.z+=(zoom-camera.position.z)*.08;
+  camera.lookAt(0,0,0);
+  const sec=Math.floor(elapsed%total);
+  document.querySelector('#counter').textContent=`00:${String(sec).padStart(2,'0')} / 00:20`;
+  renderer.render(scene,camera);
+}
+buildScene(0);
+loading.classList.add('hide');
+setTimeout(()=>loading.remove(),650);
+animate();
+
+renderer.domElement.addEventListener('pointerdown',e=>{drag=true;lastX=e.clientX;lastY=e.clientY;renderer.domElement.setPointerCapture(e.pointerId)});
+renderer.domElement.addEventListener('pointermove',e=>{
+  if(!drag)return;
+  const dx=e.clientX-lastX,dy=e.clientY-lastY;lastX=e.clientX;lastY=e.clientY;
+  targetYaw+=dx*.006;targetPitch=Math.max(-.9,Math.min(.9,targetPitch+dy*.006));
+});
+renderer.domElement.addEventListener('pointerup',()=>drag=false);
+renderer.domElement.addEventListener('pointercancel',()=>drag=false);
+renderer.domElement.addEventListener('wheel',e=>{zoom=Math.max(5.2,Math.min(16,zoom+e.deltaY*.008))},{passive:true});
+addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+});
+document.querySelector('#pause').onclick=e=>{paused=!paused;e.currentTarget.textContent=paused?'▶':'Ⅱ'};
+document.querySelector('#restart').onclick=()=>{elapsed=0;paused=false;document.querySelector('#pause').textContent='Ⅱ';buildScene(0)};
+document.querySelector('#next').onclick=()=>{elapsed=(Math.floor(elapsed/duration)+1)*duration;if(elapsed>=total)elapsed=0;buildScene(Math.floor(elapsed/duration))};
+document.querySelector('#camera').onclick=e=>{autoRotate=!autoRotate;e.currentTarget.classList.toggle('active',autoRotate)};
+</script>
+</body>
+</html>
